@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { Target as TargetIcon, Plus, Search, Upload, Trash2, PlayCircle, X, ExternalLink, Pencil } from 'lucide-react';
+import { Target as TargetIcon, Plus, Search, Upload, Trash2, PlayCircle, X, ExternalLink, Pencil, Mail } from 'lucide-react';
 import { api, fetcher, ApiError } from '@/lib/api';
 import type { Target, TargetFacets, Meta } from '@/lib/types';
 import { cn, timeAgo, truncate } from '@/lib/utils';
@@ -282,6 +282,22 @@ export default function TargetsPage() {
                         .join(' · ') || 'No organisation recorded'}
                     </p>
 
+                    {target.email ? (
+                      <a
+                        href={`mailto:${target.email}`}
+                        onClick={(event) => event.stopPropagation()}
+                        className="mt-1 inline-flex max-w-full items-center gap-1.5 truncate text-xs text-[var(--color-text-faint)] transition-colors hover:text-[var(--color-accent)]"
+                      >
+                        <Mail className="size-3 shrink-0" />
+                        {target.email}
+                      </a>
+                    ) : (
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--color-amber)]">
+                        <Mail className="size-3 shrink-0" />
+                        No email recorded — you will need to type the recipient before sending
+                      </p>
+                    )}
+
                     {target.focusAreas.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1">
                         {target.focusAreas.slice(0, 4).map((area) => (
@@ -384,9 +400,9 @@ function StatusBadge({ status, meta }: { status: string; meta?: Meta }) {
 /**
  * Create and edit share one dialog.
  *
- * Five fields, matching the shape people already keep these lists in: a name,
- * where they are, and the links worth reading. Everything the schema can hold
- * beyond that is either set by a run or not worth asking for up front.
+ * The fields people already keep these lists in: a name, where they are, the
+ * address to write to, and the links worth reading. Everything the schema can
+ * hold beyond that is either set by a run or not worth asking for up front.
  */
 function TargetDialog({
   open,
@@ -419,6 +435,7 @@ function TargetDialog({
     setForm({
       name: target.name,
       university: target.organization,
+      email: target.email,
       website: find('Website'),
       googleScholar: find('Google Scholar'),
       others: target.links.filter((l) => !known.has(l.label)).map((l) => l.url).join('\n'),
@@ -443,7 +460,12 @@ function TargetDialog({
     add('Google Scholar', form.googleScholar);
     for (const line of form.others.split('\n')) add('Link', line);
 
-    const payload = { name: form.name.trim(), organization: form.university.trim(), links };
+    const payload = {
+      name: form.name.trim(),
+      organization: form.university.trim(),
+      email: form.email.trim(),
+      links,
+    };
 
     try {
       if (target) await api.patch(`/api/targets/${target.id}`, payload);
@@ -486,6 +508,18 @@ function TargetDialog({
 
           <Field label="University">
             {({ id }) => <Input id={id} value={form.university} onChange={(e) => set('university', e.target.value)} placeholder="UNL" />}
+          </Field>
+
+          <Field label="Email" hint="Used to prefill the recipient when you send.">
+            {({ id }) => (
+              <Input
+                id={id}
+                type="email"
+                value={form.email}
+                onChange={(e) => set('email', e.target.value)}
+                placeholder="professor@university.edu"
+              />
+            )}
           </Field>
 
           <Field label="Website">
@@ -549,6 +583,7 @@ const JSON_EXAMPLE = `[
   {
     "name": "Dr. Maya Lindqvist",
     "university": "Uppsala University",
+    "email": "maya.lindqvist@example.edu",
     "website": "https://example.edu/people/m-lindqvist",
     "google_scholar": "https://scholar.google.com/citations?user=EXAMPLE123",
     "others": [
@@ -559,12 +594,12 @@ const JSON_EXAMPLE = `[
 ]`;
 
 const CSV_EXAMPLE = [
-  'name,university,website,google_scholar,others',
-  'Dr. Maya Lindqvist,Uppsala University,https://example.edu/people/m-lindqvist,https://scholar.google.com/citations?user=EXAMPLE123,https://m-lindqvist.example;https://example.org/lab',
+  'name,university,email,website,google_scholar,others',
+  'Dr. Maya Lindqvist,Uppsala University,maya.lindqvist@example.edu,https://example.edu/people/m-lindqvist,https://scholar.google.com/citations?user=EXAMPLE123,https://m-lindqvist.example;https://example.org/lab',
 ].join('\n');
 
 function emptyTarget() {
-  return { name: '', university: '', website: '', googleScholar: '', others: '' };
+  return { name: '', university: '', email: '', website: '', googleScholar: '', others: '' };
 }
 
 /**
@@ -644,6 +679,7 @@ function ImportDialog({ open, onClose, onImported }: { open: boolean; onClose: (
                 An array of objects with{' '}
                 <code className="font-[family-name:var(--font-mono)]">name</code>,{' '}
                 <code className="font-[family-name:var(--font-mono)]">university</code>,{' '}
+                <code className="font-[family-name:var(--font-mono)]">email</code>,{' '}
                 <code className="font-[family-name:var(--font-mono)]">website</code>,{' '}
                 <code className="font-[family-name:var(--font-mono)]">google_scholar</code>, and{' '}
                 <code className="font-[family-name:var(--font-mono)]">others</code>.
@@ -653,8 +689,10 @@ function ImportDialog({ open, onClose, onImported }: { open: boolean; onClose: (
             <TabsContent value="csv" className="pt-4">
               <Notice tone="neutral">
                 First row is the header:{' '}
-                <code className="font-[family-name:var(--font-mono)]">name,university,website,google_scholar,others</code>.
-                Put several other links in one cell separated by semicolons.
+                <code className="font-[family-name:var(--font-mono)]">
+                  name,university,email,website,google_scholar,others
+                </code>
+                . Put several other links in one cell separated by semicolons.
               </Notice>
             </TabsContent>
           </Tabs>
@@ -708,6 +746,13 @@ function ImportDialog({ open, onClose, onImported }: { open: boolean; onClose: (
                       <>
                         <span className="min-w-0 flex-1 truncate text-[var(--color-text)]">{String(row.data?.name ?? '')}</span>
                         <Badge tone="neutral">{String(row.data?.kind ?? '')}</Badge>
+                        {row.data?.email ? (
+                          <span className="shrink-0 truncate text-[var(--color-text-faint)]">
+                            {String(row.data.email)}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-[var(--color-amber)]">no email</span>
+                        )}
                         <span className="shrink-0 text-[var(--color-text-faint)]">{String(row.data?.organization ?? '')}</span>
                       </>
                     ) : (

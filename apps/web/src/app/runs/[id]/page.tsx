@@ -524,6 +524,7 @@ function TargetResult({ runId, item, onSaved }: { runId: string; item: RunItem; 
             <StepPanel
               runId={runId}
               targetId={item.targetId}
+              targetEmail={item.email}
               step={step}
               canSend={step.key === lastMessageKey}
               onSaved={onSaved}
@@ -568,12 +569,14 @@ function fitScoreTone(score: number): string {
 function StepPanel({
   runId,
   targetId,
+  targetEmail,
   step,
   canSend,
   onSaved,
 }: {
   runId: string;
   targetId: string;
+  targetEmail?: string;
   step: RunStep;
   canSend: boolean;
   onSaved: () => void;
@@ -666,6 +669,7 @@ function StepPanel({
         <MessageEditor
           runId={runId}
           targetId={targetId}
+          targetEmail={targetEmail}
           step={step}
           canSend={canSend}
           output={step.output}
@@ -688,6 +692,7 @@ function StepPanel({
 function MessageEditor({
   runId,
   targetId,
+  targetEmail,
   step,
   canSend,
   output,
@@ -695,6 +700,7 @@ function MessageEditor({
 }: {
   runId: string;
   targetId: string;
+  targetEmail?: string;
   step: RunStep;
   canSend: boolean;
   output: { subject: string; body: string } & Record<string, unknown>;
@@ -882,6 +888,7 @@ function MessageEditor({
       <SendEmailDialog
         runId={runId}
         targetId={targetId}
+        targetEmail={targetEmail}
         step={step}
         defaultSubject={subject}
         defaultBody={body}

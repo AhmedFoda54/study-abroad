@@ -36,6 +36,7 @@ const rememberedAttachments = new Map<string, EmailAttachment>();
 export function SendEmailDialog({
   runId,
   targetId,
+  targetEmail,
   step,
   defaultSubject,
   defaultBody,
@@ -45,6 +46,8 @@ export function SendEmailDialog({
 }: {
   runId: string;
   targetId: string;
+  /** The address the target had when the run started, if any. */
+  targetEmail?: string;
   step: RunStep;
   defaultSubject: string;
   defaultBody: string;
@@ -73,19 +76,20 @@ export function SendEmailDialog({
     if (!open) return;
     setSubject(defaultSubject);
     setBody(defaultBody);
-    setTo(step.delivery?.to ?? '');
+    setTo(step.delivery?.to ?? targetEmail ?? '');
     setAttachment(rememberedAttachments.get(runId) ?? null);
     setError(null);
     // Resetting on open, not on every keystroke or background refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Fill the recipient from the target once it loads, but never replace an
-  // address the applicant has already typed.
+  // The live target wins over the snapshot when it still exists. The snapshot
+  // keeps an older run sendable after its target was edited or deleted.
+  const recipient = target?.email?.trim() || targetEmail?.trim() || '';
   React.useEffect(() => {
-    if (!open || !target?.email) return;
-    setTo((current) => current || target.email);
-  }, [open, target?.email]);
+    if (!open || !recipient) return;
+    setTo((current) => current || recipient);
+  }, [open, recipient]);
 
   const send = async () => {
     if (!to.trim()) {

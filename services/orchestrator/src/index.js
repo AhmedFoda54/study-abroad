@@ -778,6 +778,7 @@ app.post(
       items: targets.map((target) => ({
         targetId: target.id,
         targetName: target.name,
+        email: target.email,
         status: 'pending',
         steps: plan.steps.map((step) => ({
           key: step.key,

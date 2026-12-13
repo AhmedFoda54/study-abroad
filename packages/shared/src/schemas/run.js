@@ -58,6 +58,14 @@ export const runStepSchema = z.object({
 export const runItemSchema = z.object({
   targetId: trimmed,
   targetName: trimmed,
+  /**
+   * The address as it was when the run started.
+   *
+   * Snapshotted rather than read from the target at send time: the target may
+   * have been edited or deleted since, and a run that produced a message should
+   * still be able to send it where it was addressed.
+   */
+  email: trimmed.default(''),
   status: z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']).default('pending'),
   startedAt: trimmed.nullable().default(null),
   finishedAt: trimmed.nullable().default(null),

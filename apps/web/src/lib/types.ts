@@ -328,6 +328,8 @@ export interface RunStep {
 export interface RunItem {
   targetId: string;
   targetName: string;
+  /** The address recorded when the run started; see the shared schema comment. */
+  email: string;
   status: StepStatus;
   startedAt: string | null;
   finishedAt: string | null;
