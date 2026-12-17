@@ -134,6 +134,14 @@ export const RUN_STATUSES = ['queued', 'running', 'completed', 'partial', 'faile
 export const STEP_STATUSES = ['pending', 'running', 'succeeded', 'failed', 'skipped'];
 
 /**
+ * The fit score, 0-100, a target must reach for the pipeline to go on to
+ * drafting and reviewing a message. Below it the target stops after the fit
+ * assessment: writing a message nobody should send only wastes tokens and
+ * invites a mistake.
+ */
+export const MINIMUM_FIT_SCORE = 45;
+
+/**
  * Rough per-million-token pricing used only to show an estimate in the UI.
  * Unknown models fall back to `default`, and the UI labels the figure as an
  * estimate so nobody mistakes it for a bill.

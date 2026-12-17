@@ -6,6 +6,7 @@ import {
   getErrorMessage,
   profileToPromptBlock,
   targetToPromptBlock,
+  MINIMUM_FIT_SCORE,
   AppError,
 } from '@flow/shared';
 
@@ -44,6 +45,19 @@ function buildContext({ profile, target, options, stepOutputs }) {
     options,
     steps: stepOutputs,
   };
+}
+
+/**
+ * The fit score an assessment step returned, or null when the output carries
+ * none. Tolerant of the stored shape: a missing or non-numeric value must not
+ * be read as zero and stop the pipeline by accident.
+ * @param {unknown} output
+ * @returns {number | null}
+ */
+function fitScoreOf(output) {
+  if (typeof output !== 'object' || output === null) return null;
+  const value = /** @type {Record<string, unknown>} */ (output).fit_score;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -122,6 +136,8 @@ export async function executeRun({ run, profile, targets, plan, signal, logger, 
     /** @type {Record<string, unknown>} */
     const stepOutputs = {};
     let targetFailed = false;
+    /** Set when a weak fit stopped the pipeline early; reported in the summary. */
+    let gatedFitScore = null;
 
     for (const step of plan.steps) {
       if (signal.aborted) {
@@ -214,6 +230,31 @@ export async function executeRun({ run, profile, targets, plan, signal, logger, 
           targetId: target.id,
           stepKey: step.key,
         });
+
+        // A weak fit is a decision, not a failure: stop before spending tokens
+        // on a message the applicant should not send. The remaining steps are
+        // recorded as skipped so the run still shows why nothing was drafted.
+        const fitScore = fitScoreOf(data.output);
+        if (fitScore !== null && fitScore < MINIMUM_FIT_SCORE) {
+          const remainingSteps = plan.steps.slice(plan.steps.indexOf(step) + 1);
+          if (remainingSteps.length > 0) {
+            gatedFitScore = fitScore;
+            await onItemChange(target.id, (item) => ({
+              ...item,
+              steps: item.steps.map((s) => (s.status === 'pending' ? { ...s, status: 'skipped' } : s)),
+            }));
+            onEvent({
+              type: 'target.skipped',
+              level: 'warning',
+              message: `Fit score ${fitScore} is below ${MINIMUM_FIT_SCORE}. Skipped ${remainingSteps
+                .map((s) => s.title)
+                .join(' and ')}.`,
+              targetId: target.id,
+              stepKey: step.key,
+            });
+            break;
+          }
+        }
       } catch (error) {
         const message = getErrorMessage(error);
 
@@ -275,7 +316,15 @@ export async function executeRun({ run, profile, targets, plan, signal, logger, 
       }
     } else if (status === 'succeeded') {
       consecutiveFailures = 0;
-      onEvent({ type: 'target.finished', level: 'success', message: `${target.name} is done.`, targetId: target.id });
+      onEvent({
+        type: 'target.finished',
+        level: 'success',
+        message:
+          gatedFitScore !== null
+            ? `${target.name} scored ${gatedFitScore} / 100 on fit — stopped before drafting.`
+            : `${target.name} is done.`,
+        targetId: target.id,
+      });
     }
   });
 

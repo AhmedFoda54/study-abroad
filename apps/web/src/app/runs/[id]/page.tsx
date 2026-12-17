@@ -19,6 +19,7 @@ import {
   Download,
   Trash2,
 } from 'lucide-react';
+import { MINIMUM_FIT_SCORE } from '@flow/shared';
 import { api, fetcher, subscribeToRun, ApiError } from '@/lib/api';
 import type { Run, RunItem, RunStep, RunEvent, RunStreamMessage } from '@/lib/types';
 import { cn, countWords, formatCost, formatDuration, formatNumber, humanizeKey, timeAgo } from '@/lib/utils';
@@ -479,6 +480,7 @@ function TargetResult({ runId, item, onSaved }: { runId: string; item: RunItem; 
   }, [item.steps, tab]);
 
   const totalTokens = item.steps.reduce((sum, step) => sum + (step.usage?.totalTokens ?? 0), 0);
+  const fitScore = fitScoreOf(item);
 
   // Only the last step that produced a message can be sent. That is the
   // reviewed version in the normal pipeline; showing Send on the raw draft as
@@ -525,6 +527,7 @@ function TargetResult({ runId, item, onSaved }: { runId: string; item: RunItem; 
               runId={runId}
               targetId={item.targetId}
               targetEmail={item.email}
+              fitScore={fitScore}
               step={step}
               canSend={step.key === lastMessageKey}
               onSaved={onSaved}
@@ -570,6 +573,7 @@ function StepPanel({
   runId,
   targetId,
   targetEmail,
+  fitScore,
   step,
   canSend,
   onSaved,
@@ -577,6 +581,8 @@ function StepPanel({
   runId: string;
   targetId: string;
   targetEmail?: string;
+  /** The target's assessed fit score, when analysis has succeeded. */
+  fitScore: number | null;
   step: RunStep;
   canSend: boolean;
   onSaved: () => void;
@@ -599,7 +605,14 @@ function StepPanel({
   }
 
   if (step.status === 'skipped') {
-    return <p className="py-8 text-center text-[0.8125rem] text-[var(--color-text-faint)]">Skipped because an earlier step failed.</p>;
+    const belowThreshold = fitScore !== null && fitScore < MINIMUM_FIT_SCORE;
+    return (
+      <p className="py-8 text-center text-[0.8125rem] text-[var(--color-text-faint)]">
+        {belowThreshold
+          ? `Skipped because the fit score (${fitScore}) is below ${MINIMUM_FIT_SCORE}.`
+          : 'Skipped because an earlier step failed or the run was stopped.'}
+      </p>
+    );
   }
 
   if (step.status === 'failed') {
