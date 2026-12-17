@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, unlink, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,18 +53,20 @@ function enqueue(file, task) {
  * Writes through a temp file so a crash mid-write cannot truncate the store.
  * @param {string} file
  * @param {unknown} data
+ * @param {number} [space] JSON indentation; 0 keeps large collections compact.
  */
-async function atomicWrite(file, data) {
+async function atomicWrite(file, data, space = 2) {
   await mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify(data, null, 2), 'utf-8');
+  const serialized = JSON.stringify(data, null, space);
+  await writeFile(temp, serialized, 'utf-8');
 
   try {
     await rename(temp, file);
   } catch (error) {
     // Windows can refuse a rename onto an open handle; fall back to a direct
     // write rather than leaving the temp file behind and losing the update.
-    await writeFile(file, JSON.stringify(data, null, 2), 'utf-8');
+    await writeFile(file, serialized, 'utf-8');
     await unlink(temp).catch(() => undefined);
     if (process.env.LOG_LEVEL === 'debug') {
       process.stderr.write(`[store] rename fallback for ${path.basename(file)}: ${String(error)}\n`);
@@ -73,34 +75,145 @@ async function atomicWrite(file, data) {
 }
 
 /**
+ * How long writes are coalesced before hitting disk.
+ *
+ * A run touches its record several times per target (step started, step
+ * output, step finished, target finished). Re-reading and rewriting the whole
+ * collection for each of those made a 20 MB runs file cost hundreds of MB of
+ * allocations and disk I/O per target, which is enough to kill the process on
+ * a busy machine. Batching those bursts into one write keeps the data while
+ * removing the write amplification.
+ */
+const FLUSH_DELAY_MS = 150;
+
+/**
  * @template T
  */
 export class JsonRepository {
   /**
    * @param {string} collection File name without extension.
-   * @param {{ seed?: T[], idField?: string }} [options]
+   * @param {{ seed?: T[], idField?: string, pretty?: boolean }} [options]
    */
   constructor(collection, options = {}) {
     this.collection = collection;
     this.file = path.join(DATA_DIR, `${collection}.json`);
     this.idField = options.idField ?? 'id';
     this.seed = options.seed ?? [];
+    this.pretty = options.pretty ?? true;
+
+    /** @type {T[] | null} */
+    this.cache = null;
+    this.cacheMtimeMs = null;
+    this.version = 0;
+    this.flushedVersion = 0;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this.flushTimer = null;
+    /** @type {Promise<unknown>} */
+    this.mutationChain = Promise.resolve();
   }
 
-  /** @returns {Promise<T[]>} */
-  async readAll() {
+  /**
+   * Reads and parses the file, seeding it when missing.
+   * @returns {Promise<{ rows: T[], mtimeMs: number }>}
+   */
+  async readFromDisk() {
     if (!existsSync(this.file)) {
-      await atomicWrite(this.file, this.seed);
-      return structuredClone(this.seed);
+      await atomicWrite(this.file, this.seed, this.pretty ? 2 : 0);
+      const info = await stat(this.file).catch(() => null);
+      return { rows: structuredClone(this.seed), mtimeMs: info?.mtimeMs ?? null };
     }
 
     try {
       const raw = await readFile(this.file, 'utf-8');
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      const info = await stat(this.file).catch(() => null);
+      return { rows: Array.isArray(parsed) ? parsed : [], mtimeMs: info?.mtimeMs ?? null };
     } catch (error) {
       throw new Error(`The ${this.collection} store is unreadable: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
+  }
+
+  /** @returns {Promise<T[]>} */
+  async readAll() {
+    if (!this.cache) {
+      const loaded = await this.readFromDisk();
+      this.cache = loaded.rows;
+      this.cacheMtimeMs = loaded.mtimeMs;
+      return this.cache;
+    }
+
+    // Pick up edits made outside this process. Skipped while local changes are
+    // still waiting to be flushed, or the stale disk copy would replace them.
+    if (this.version === this.flushedVersion) {
+      let changed = !existsSync(this.file);
+      if (!changed) {
+        const info = await stat(this.file).catch(() => null);
+        changed = !info || info.mtimeMs !== this.cacheMtimeMs;
+      }
+      if (changed) {
+        const loaded = await this.readFromDisk();
+        this.cache = loaded.rows;
+        this.cacheMtimeMs = loaded.mtimeMs;
+      }
+    }
+
+    return this.cache;
+  }
+
+  /**
+   * Applies an in-memory mutation in order, then schedules a batched flush.
+   * @template R
+   * @param {(rows: T[]) => { next?: T[], result: R, changed: boolean }} fn
+   * @returns {Promise<R>}
+   */
+  async mutate(fn) {
+    const previous = this.mutationChain;
+    /** @type {() => void} */
+    let release = () => {};
+    this.mutationChain = new Promise((resolve) => {
+      release = () => resolve(undefined);
+    });
+
+    await previous.catch(() => undefined);
+    try {
+      const rows = await this.readAll();
+      const outcome = fn(rows);
+      if (outcome.changed && outcome.next) {
+        this.cache = outcome.next;
+        this.version += 1;
+        this.scheduleFlush();
+      }
+      return outcome.result;
+    } finally {
+      release();
+    }
+  }
+
+  scheduleFlush() {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush().catch((error) => {
+        process.stderr.write(
+          `[store] failed to write ${path.basename(this.file)}: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      });
+    }, FLUSH_DELAY_MS);
+  }
+
+  async flush() {
+    if (this.flushedVersion >= this.version || !this.cache) return;
+
+    const targetVersion = this.version;
+    const snapshot = this.cache;
+    await enqueue(this.file, async () => {
+      await atomicWrite(this.file, snapshot, this.pretty ? 2 : 0);
+      if (targetVersion > this.flushedVersion) this.flushedVersion = targetVersion;
+      const info = await stat(this.file).catch(() => null);
+      if (info) this.cacheMtimeMs = info.mtimeMs;
+    });
+
+    if (this.flushedVersion < this.version) this.scheduleFlush();
   }
 
   /**
@@ -146,14 +259,7 @@ export class JsonRepository {
    * @returns {Promise<T>}
    */
   async create(record) {
-    return /** @type {Promise<T>} */ (
-      enqueue(this.file, async () => {
-        const rows = await this.readAll();
-        const next = [...rows, record];
-        await atomicWrite(this.file, next);
-        return record;
-      })
-    );
+    return this.mutate((rows) => ({ next: [...rows, record], result: record, changed: true }));
   }
 
   /**
@@ -161,13 +267,7 @@ export class JsonRepository {
    * @returns {Promise<T[]>}
    */
   async createMany(records) {
-    return /** @type {Promise<T[]>} */ (
-      enqueue(this.file, async () => {
-        const rows = await this.readAll();
-        await atomicWrite(this.file, [...rows, ...records]);
-        return records;
-      })
-    );
+    return this.mutate((rows) => ({ next: [...rows, ...records], result: records, changed: true }));
   }
 
   /**
@@ -177,18 +277,14 @@ export class JsonRepository {
    * @returns {Promise<T | null>}
    */
   async update(id, updater) {
-    return /** @type {Promise<T | null>} */ (
-      enqueue(this.file, async () => {
-        const rows = await this.readAll();
-        const index = rows.findIndex((row) => /** @type {Record<string, unknown>} */ (row)[this.idField] === id);
-        if (index === -1) return null;
+    return this.mutate((rows) => {
+      const index = rows.findIndex((row) => /** @type {Record<string, unknown>} */ (row)[this.idField] === id);
+      if (index === -1) return { changed: false, result: null };
 
-        const updated = updater(rows[index]);
-        const next = [...rows.slice(0, index), updated, ...rows.slice(index + 1)];
-        await atomicWrite(this.file, next);
-        return updated;
-      })
-    );
+      const updated = updater(rows[index]);
+      const next = [...rows.slice(0, index), updated, ...rows.slice(index + 1)];
+      return { next, result: updated, changed: true };
+    });
   }
 
   /**
@@ -196,15 +292,11 @@ export class JsonRepository {
    * @returns {Promise<boolean>}
    */
   async delete(id) {
-    return /** @type {Promise<boolean>} */ (
-      enqueue(this.file, async () => {
-        const rows = await this.readAll();
-        const next = rows.filter((row) => /** @type {Record<string, unknown>} */ (row)[this.idField] !== id);
-        if (next.length === rows.length) return false;
-        await atomicWrite(this.file, next);
-        return true;
-      })
-    );
+    return this.mutate((rows) => {
+      const next = rows.filter((row) => /** @type {Record<string, unknown>} */ (row)[this.idField] !== id);
+      if (next.length === rows.length) return { changed: false, result: false };
+      return { next, result: true, changed: true };
+    });
   }
 
   /**
@@ -212,22 +304,15 @@ export class JsonRepository {
    * @returns {Promise<number>}
    */
   async deleteMany(ids) {
-    return /** @type {Promise<number>} */ (
-      enqueue(this.file, async () => {
-        const rows = await this.readAll();
-        const next = rows.filter((row) => !ids.includes(String(/** @type {Record<string, unknown>} */ (row)[this.idField])));
-        await atomicWrite(this.file, next);
-        return rows.length - next.length;
-      })
-    );
+    return this.mutate((rows) => {
+      const next = rows.filter((row) => !ids.includes(String(/** @type {Record<string, unknown>} */ (row)[this.idField])));
+      return { next, result: rows.length - next.length, changed: true };
+    });
   }
 
   /** Replaces the whole collection. Used by seeding and reset. */
   async replaceAll(records) {
-    return enqueue(this.file, async () => {
-      await atomicWrite(this.file, records);
-      return records;
-    });
+    return this.mutate(() => ({ next: records, result: records, changed: true }));
   }
 
   async count() {

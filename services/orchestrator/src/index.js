@@ -43,7 +43,7 @@ import { executeRun } from './runner.js';
 
 const { app, logger } = createService({ name: 'orchestrator' });
 
-const runs = new JsonRepository('runs');
+const runs = new JsonRepository('runs', { pretty: false });
 const settingsStore = new JsonDocument('settings', settingsSchema.parse({}));
 const SECRETS_FILE = path.join(DATA_DIR, 'secrets.json');
 

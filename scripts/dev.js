@@ -32,7 +32,10 @@ const SERVICES = [
   { name: 'research', dir: 'services/research', port: process.env.RESEARCH_PORT ?? 4004 },
   { name: 'analysis', dir: 'services/analysis', port: process.env.ANALYSIS_PORT ?? 4005 },
   { name: 'outreach', dir: 'services/outreach', port: process.env.OUTREACH_PORT ?? 4006 },
-  { name: 'orchestrator', dir: 'services/orchestrator', port: process.env.ORCHESTRATOR_PORT ?? 4007 },
+  // Runs live only in this process's memory, so `--watch` would kill every
+  // in-flight run whenever a source file is saved. Start it without watch mode
+  // and restart it explicitly on a crash instead.
+  { name: 'orchestrator', dir: 'services/orchestrator', port: process.env.ORCHESTRATOR_PORT ?? 4007, watch: false },
 ];
 
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -91,6 +94,28 @@ function start(name, command, commandArgs, cwd, colour) {
   return child;
 }
 
+/**
+ * Starts a service, with watch mode unless opted out. Services without watch
+ * mode are restarted here on exit, so a crash does not leave the API down.
+ * @param {{ name: string, dir: string, port: string | number, watch?: boolean }} service
+ * @param {number} colour
+ */
+function startService(service, colour) {
+  const watch = !isProd && service.watch !== false;
+  const nodeArgs = watch ? ['--watch', '--watch-preserve-output', 'src/index.js'] : ['src/index.js'];
+  const child = start(service.name, process.execPath, nodeArgs, service.dir, colour);
+
+  if (!watch) {
+    child.on('exit', () => {
+      if (shuttingDown) return;
+      process.stderr.write(`${paint(colour, service.name.padEnd(13))} ${paint(178, 'restarting in 2s')}\n`);
+      setTimeout(() => {
+        if (!shuttingDown) startService(service, colour);
+      }, 2000);
+    });
+  }
+}
+
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -134,8 +159,7 @@ process.stdout.write(`${banner.join('\n')}\n`);
 
 if (only !== 'web') {
   SERVICES.forEach((service, index) => {
-    const nodeArgs = isProd ? ['src/index.js'] : ['--watch', '--watch-preserve-output', 'src/index.js'];
-    start(service.name, process.execPath, nodeArgs, service.dir, PALETTE[index % PALETTE.length]);
+    startService(service, PALETTE[index % PALETTE.length]);
   });
 }
 
